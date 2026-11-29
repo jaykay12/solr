@@ -17,6 +17,8 @@
 
 package org.apache.solr.handler.admin.api;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -33,6 +35,7 @@ import org.apache.lucene.util.Constants;
 import org.apache.solr.SolrTestCaseJ4;
 import org.apache.solr.client.api.model.CommitsResponse;
 import org.apache.solr.client.api.model.CommitsResponse.CommitDetails;
+import org.apache.solr.client.api.model.FetchIndexRequestBody;
 import org.apache.solr.client.api.model.FileListResponse;
 import org.apache.solr.client.api.model.FileMetaData;
 import org.apache.solr.client.api.model.IndexVersionResponse;
@@ -164,6 +167,64 @@ public class CoreReplicationAPITest extends SolrTestCaseJ4 {
     SolrException ex =
         expectThrows(
             SolrException.class, () -> coreReplicationAPI.setReplicationPolling(emptyBody));
+    assertEquals(SolrException.ErrorCode.BAD_REQUEST.code, ex.code());
+  }
+
+  @Test
+  public void testFetchIndexDelegatesToHandler() throws Exception {
+    final var body = new FetchIndexRequestBody();
+    body.leaderUrl = "http://localhost:8983/solr/core1";
+    body.wait = true;
+    assertNotNull(coreReplicationAPI.fetchIndex(body));
+    verify(mockReplicationHandler).fetchIndex(body);
+  }
+
+  @Test
+  public void testFetchIndexDefaultsNullBody() throws Exception {
+    assertNotNull(coreReplicationAPI.fetchIndex(null));
+    verify(mockReplicationHandler).fetchIndex(any(FetchIndexRequestBody.class));
+  }
+
+  @Test
+  public void testFetchIndexPropagatesHandlerError() throws Exception {
+    doThrow(new SolrException(SolrException.ErrorCode.BAD_REQUEST, "no leaderUrl"))
+        .when(mockReplicationHandler)
+        .fetchIndex(any(FetchIndexRequestBody.class));
+    SolrException ex =
+        expectThrows(
+            SolrException.class, () -> coreReplicationAPI.fetchIndex(new FetchIndexRequestBody()));
+    assertEquals(SolrException.ErrorCode.BAD_REQUEST.code, ex.code());
+  }
+
+  @Test
+  public void testFetchIndexInterruptedBecomesServerError() throws Exception {
+    doThrow(new InterruptedException())
+        .when(mockReplicationHandler)
+        .fetchIndex(any(FetchIndexRequestBody.class));
+    try {
+      SolrException ex =
+          expectThrows(
+              SolrException.class,
+              () -> coreReplicationAPI.fetchIndex(new FetchIndexRequestBody()));
+      assertEquals(SolrException.ErrorCode.SERVER_ERROR.code, ex.code());
+      assertTrue("interrupt flag must be restored", Thread.interrupted());
+    } finally {
+      Thread.interrupted(); // clear in case the assertion above failed
+    }
+  }
+
+  @Test
+  public void testAbortFetch() {
+    assertNotNull(coreReplicationAPI.abortFetch());
+    verify(mockReplicationHandler).abortFetch();
+  }
+
+  @Test
+  public void testAbortFetchPropagatesNoFollower() {
+    doThrow(new SolrException(SolrException.ErrorCode.BAD_REQUEST, "No follower configured"))
+        .when(mockReplicationHandler)
+        .abortFetch();
+    SolrException ex = expectThrows(SolrException.class, () -> coreReplicationAPI.abortFetch());
     assertEquals(SolrException.ErrorCode.BAD_REQUEST.code, ex.code());
   }
 
